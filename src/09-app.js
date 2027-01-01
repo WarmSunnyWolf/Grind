@@ -263,7 +263,7 @@ function renderDrawer() {
   try { renderFsSettings(); } catch (e) {}
   [['#defFocus', 'defFocus'], ['#defRest', 'defRest'], ['#defPeb', 'defPeb']].forEach(([id, k]) => { if (document.activeElement !== $(id)) $(id).value = S.settings[k]; });
   [['#swSound', 'sound'], ['#swNoteSound', 'noteSound'], ['#swAuto', 'autoRest']].forEach(([id, k]) => $(id).setAttribute('aria-checked', !!S.settings[k]));
-  $('#dataWhere').textContent = NET.db && NET.canWrite ? `Your progress is saved to your account and on this device. The pond, ripples, circles and posts are shared with everyone${NET.web ? ' who signs in' : ' invited'}.` : 'Your progress is saved in this browser on this device. Export it to keep a copy.';
+  $('#dataWhere').textContent = NET.db && NET.canWrite ? `Your progress is saved to your account and on this device. The pond, ripples, circles and posts are shared with everyone${NET.web ? ' who signs in' : ' invited'}.` : NET.web ? 'Your progress is saved in this browser on this device. Sign in to keep your coins, animals and study time safe.' : 'Your progress is saved in this browser on this device. Export it to keep a copy.';
   $('#acctRow').innerHTML = !NET.web ? '' : NET.db ? `<span class="muted" style="font-size:.84rem">Signed in${NET.userName ? ' as ' + esc(NET.userName) : ''}</span><button class="btn small quiet" id="signOutBtn">Sign out</button>` : '<button class="btn small primary" id="signInBtn2">Sign in with Google</button>';
   $('#signOutBtn') && ($('#signOutBtn').onclick = () => signOut());
   $('#signInBtn2') && ($('#signInBtn2').onclick = () => signIn());
@@ -304,18 +304,19 @@ function bindDrawer() {
     if (NET.web) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' })); a.download = `grind-${dayKey()}.json`; document.body.appendChild(a); a.click(); a.remove(); return; }
     try { await navigator.clipboard.writeText(data); toast('Your data was copied as text. Paste it into a file to keep it.'); } catch (e) { toast('Export is not available in this view.'); }
   };
-  // restoring adds a saved copy back on top of what is here; nothing already saved is removed
-  $('#importBtn').onclick = () => $('#importFile').click();
+  // restoring needs an account and only adds plans (see mergePlans); nothing already saved is removed
+  const canRestore = () => { if (!NET.web || (NET.db && NET.canWrite)) return true; toast('Sign in with Google first. Then you can restore from a file.'); return false; };
+  $('#importBtn').onclick = () => { if (canRestore()) $('#importFile').click(); };
   $('#importFile').onchange = async e => {
-    const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;
+    const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f || !canRestore()) return;
     try {
+      if (f.size > 8e6) throw new Error('too big');
       const b = JSON.parse(await f.text());
       if (!b || b.v !== 1 || !Array.isArray(b.sessions)) throw new Error('not a Grind file');
-      const keep = { ownerUid: S.ownerUid };
-      S = mergeState(unionState(mergeState(b), S));
-      if (keep.ownerUid) S.ownerUid = keep.ownerUid;
-      save(); remoteSave(); applyTheme(); renderAll(); renderDrawer();
-      toast(`Restored. ${S.sessions.length} sessions, ${S.unlocked.length} animals and ${S.coins} coins are back.`);
+      const n = mergePlans(S, b), many = (x, w) => x ? [`${x} ${w}${x === 1 ? '' : 's'}`] : [];
+      const got = [...many(n.rocks, 'rock'), ...many(n.events, 'calendar item'), ...many(n.courses, 'course'), ...(n.notes ? ['your notes'] : [])];
+      save(); remoteSave(); renderAll(); renderDrawer();
+      toast(got.length ? `Restored: ${got.join(', ')}. Coins, animals and study time come from your account, not from a file.` : 'Nothing new to restore. Your rocks, calendar, courses and notes are already here.');
     } catch (err) { toast('That file is not a Grind backup. Choose a file made with Export.'); }
   };
   $('#resetBtn').onclick = () => { $('#resetWrap').innerHTML = `<span class="confirm">Erase everything on this device and start fresh? <button class="btn small rose" id="resetYes">Erase</button><button class="btn small" id="resetNo">Keep my pond</button></span>`; $('#resetNo').onclick = restoreReset; $('#resetYes').onclick = () => { S = defaultState(); save(); restoreReset(); applyTheme(); renderAll(); openDrawer(false); showWelcome(); }; };

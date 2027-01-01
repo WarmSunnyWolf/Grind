@@ -82,6 +82,8 @@ function unionState(newer, older) {
   return m;
 }
 function mergeAccount(remote, local, uid) {
+  // progress made before signing in only brings its rewards along when its own history explains them
+  if (!local.ownerUid && !rewardsAddUp(local)) { const m = remote || defaultState(); mergePlans(m, local); return m; }
   if (!remote) return local.ownerUid && local.ownerUid !== uid ? defaultState() : local;
   if (local.ownerUid === uid) return (local.updatedAt || 0) > (remote.updatedAt || 0) ? unionState(local, remote) : unionState(remote, local);
   if (local.ownerUid) return remote;
@@ -107,6 +109,67 @@ function mergeAccount(remote, local, uid) {
   m.bestStreak = Math.max(m.bestStreak || 0, local.bestStreak || 0);
   Object.entries(local.challenge || {}).forEach(([id, c]) => { m.challenge = m.challenge || {}; const r = m.challenge[id] || { days: [] }; r.days = [...new Set([...(r.days || []), ...(c.days || [])])]; m.challenge[id] = r; });
   return m;
+}
+/* ---------- restoring from a file ---------- */
+// A backup file can be edited by whoever holds it, so nothing in it is trusted. Only plans come back (rocks, calendar,
+// courses, notes), rebuilt field by field. Anything earned (coins, animals, outfits, sounds, bond, streaks, sessions,
+// cairn, challenge days) and the running timer are never read from a file.
+const isOneOf = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
+function cleanPlans(f) {
+  const list = (a, n) => (Array.isArray(a) ? a : []).filter(x => x && typeof x === 'object').slice(0, n);
+  const id = v => typeof v === 'string' && /^[\w.:@-]{1,80}$/.test(v) ? v : '';
+  const day = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
+  const past = v => Math.min(Date.now(), Math.max(0, +v || 0));
+  const text = (v, n) => typeof v === 'string' ? clampStr(v, n) : '';
+  const prio = v => isOneOf(PRIO, v) ? v : '';
+  return {
+    semesters: list(f.semesters, 40).filter(s => id(s.id)).map(s => ({
+      id: s.id, name: text(s.name, 40) || 'Semester',
+      courses: list(s.courses, 60).filter(c => id(c.id)).map(c => ({ id: c.id, name: text(c.name, 40) || 'Course', color: okColor(c.color) || COURSE_COLORS[0] }))
+    })),
+    rocks: list(f.rocks, 500).filter(r => id(r.id) && !r.example).map(r => ({
+      id: r.id, title: text(r.title, 120) || 'Untitled rock', courseId: id(r.courseId), due: day(r.due), notes: text(r.notes, 300), color: okColor(r.color), prio: prio(r.prio),
+      createdAt: past(r.createdAt), restored: true, ...(r.icsId ? { icsId: text(r.icsId, 300) } : {}), ...(r.crossedAt ? { crossedAt: past(r.crossedAt) || Date.now() } : {}),
+      pebbles: list(r.pebbles, 200).filter(p => id(p.id)).map(p => ({ id: p.id, text: text(p.text, 120), mins: Math.min(120, Math.max(1, Math.round(+p.mins) || 15)), done: !!p.done, restored: true, ...(p.done ? { doneAt: past(p.doneAt) } : {}) }))
+    })),
+    events: list(f.events, 2000).filter(e => id(e.id) && day(e.date)).map(e => ({
+      id: e.id, title: text(e.title, 100) || 'Untitled', date: e.date, time: typeof e.time === 'string' && /^\d{2}:\d{2}$/.test(e.time) ? e.time : '', courseId: id(e.courseId),
+      type: isOneOf(EV_TYPES, e.type) ? e.type : 'other', remind: REMIND_OPTS.some(o => o[0] === e.remind) ? e.remind : -1, color: okColor(e.color), prio: prio(e.prio), createdAt: past(e.createdAt)
+    })),
+    notepad: text(f.notepad, 2000),
+    padImgs: list(f.padImgs, 3).filter(p => id(p.id) && typeof p.data === 'string' && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(p.data))
+      .filter((p, i, a) => a.slice(0, i + 1).reduce((sum, x) => sum + x.data.length, 0) <= PAD_TOTAL)
+      .map(p => ({ id: p.id, data: p.data, size: isOneOf(PAD_SIZES, p.size) ? p.size : 'l', fit: p.fit === 'fill' ? 'fill' : 'whole', round: p.round !== false, frame: p.frame !== false, cap: text(p.cap, 80) }))
+  };
+}
+// Adds the plans in a file to m. What is already there always wins. Returns how many things were added.
+function mergePlans(m, file) {
+  const p = cleanPlans(file), n = { rocks: 0, events: 0, courses: 0, notes: 0 };
+  const add = (to, from) => { const ids = new Set(to.map(x => x && x.id)); const fresh = from.filter(x => !ids.has(x.id) && ids.add(x.id)); to.push(...fresh); return fresh.length; };
+  const empty = !(m.semesters || []).some(s => s.courses.length);
+  m.semesters = m.semesters || []; m.rocks = m.rocks || []; m.events = m.events || [];
+  p.semesters.forEach(s => {
+    const mine = m.semesters.find(x => x.id === s.id);
+    if (mine) n.courses += add(mine.courses, s.courses);
+    else if (s.courses.length) { m.semesters.push(s); n.courses += s.courses.length; }
+  });
+  if (empty && m.semesters.some(s => s.id === file.currentSem)) m.currentSem = file.currentSem;
+  n.rocks = add(m.rocks, p.rocks); n.events = add(m.events, p.events);
+  if (!m.notepad && p.notepad) { m.notepad = p.notepad; n.notes = 1; }
+  if (!(m.padImgs || []).length && p.padImgs.length) { m.padImgs = p.padImgs; n.notes = 1; }
+  return n;
+}
+// Could this history have earned these coins and animals? Generous on purpose (200 coins of slack), so honest progress
+// always passes and only edited progress fails.
+function rewardsAddUp(s) {
+  const len = a => Array.isArray(a) ? a.length : 0;
+  const price = k => isOneOf(ANIMALS, k) && ANIMALS[k].unlock.type === 'coins' ? ANIMALS[k].unlock.n : 0;
+  const sound = k => isOneOf(SOUNDS, k) ? SOUNDS[k].cost : 0;
+  const has = (+s.coins || 0) + (s.unlocked || []).reduce((a, k) => a + price(k), 0) + ((s.sounds && s.sounds.owned) || []).reduce((a, k) => a + sound(k), 0);
+  const focus = (s.sessions || []).reduce((a, x) => a + Math.min(180, Math.max(0, +x.mins || 0)) / 5 + 3, 0);
+  const days = Object.values(s.challenge || {}).reduce((a, c) => a + Math.min(31, len(c && c.days)), 0);
+  const earned = 20 + focus + 3 * len(s.pebLog) + 10 * (len(s.crossLog) + 1) + CHALLENGE.dayCoins * days;
+  return Math.max(has, +s.coinsEarned || 0) <= earned + 200;
 }
 function mergeState(s) {
   const d = defaultState();
