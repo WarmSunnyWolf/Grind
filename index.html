@@ -1352,7 +1352,7 @@ button.friend{font:inherit; color:inherit; cursor:pointer; border:0; background:
           </article>
           <article class="card g-sec" id="g-10">
             <div class="g-head"><span class="g-ic"><svg><use href="#i-gear"/></svg></span><div><span class="eyebrow">Step 11</span><h2>Make it yours</h2></div></div>
-            <ol class="g-steps"><li>Click <b>Customize</b> to pick a theme: Enchanted Pond, Midnight, Sakura, Ocean or Forest. Under <b>Light or dark</b>, choose Light, Dark or Match my device, and every theme follows. You can also choose your own colours, the weather and the sky.</li><li>Set your <b>Default lengths</b> for focus, rest and new pebbles, and arrange the Focus page under <b>Focus page layout</b>.</li><li>Turn the end chime and automatic rest on or off.</li><li>Export your data or sign out from the same panel.</li></ol>
+            <ol class="g-steps"><li>Click <b>Customize</b> to pick a theme: Enchanted Pond, Midnight, Sakura, Ocean or Forest. Under <b>Light or dark</b>, choose Light, Dark or Match my device, and every theme follows. You can also choose your own colours, the weather and the sky.</li><li>Set your <b>Default lengths</b> for focus, rest and new pebbles, and arrange the Focus page under <b>Focus page layout</b>.</li><li>Turn the end chime and automatic rest on or off.</li><li>Export your data or sign out from the same panel. When you are signed in, <b>Restore from a file</b> brings back your rocks, calendar, courses and notes. Coins, animals and study time stay with your account.</li></ol>
             <div class="row"><button class="btn small" data-guide-custom>Show me Customize</button></div>
           </article>
           <article class="card g-sec g-share" id="g-11">
@@ -1480,6 +1480,7 @@ button.friend{font:inherit; color:inherit; cursor:pointer; border:0; background:
     <p class="muted" style="font-size:.84rem" id="dataWhere"></p>
     <div id="acctRow" class="row"></div>
     <div class="row"><button class="btn small" id="exportBtn"><svg><use href="#i-download"/></svg>Export</button><button class="btn small" id="importBtn"><svg><use href="#i-upload"/></svg>Restore from a file</button><input type="file" id="importFile" accept=".json,application/json" hidden></div>
+    <p class="muted" style="font-size:.8rem; margin:0">Restore brings back rocks, calendar items, courses and notes. Coins, animals and study time stay with your account.</p>
     <div id="resetWrap"><button class="btn small quiet" id="resetBtn"><svg><use href="#i-trash"/></svg>Start over</button></div>
   </section>
 </aside>
@@ -2598,6 +2599,8 @@ function unionState(newer, older) {
   return m;
 }
 function mergeAccount(remote, local, uid) {
+  // progress made before signing in only brings its rewards along when its own history explains them
+  if (!local.ownerUid && !rewardsAddUp(local)) { const m = remote || defaultState(); mergePlans(m, local); return m; }
   if (!remote) return local.ownerUid && local.ownerUid !== uid ? defaultState() : local;
   if (local.ownerUid === uid) return (local.updatedAt || 0) > (remote.updatedAt || 0) ? unionState(local, remote) : unionState(remote, local);
   if (local.ownerUid) return remote;
@@ -2623,6 +2626,67 @@ function mergeAccount(remote, local, uid) {
   m.bestStreak = Math.max(m.bestStreak || 0, local.bestStreak || 0);
   Object.entries(local.challenge || {}).forEach(([id, c]) => { m.challenge = m.challenge || {}; const r = m.challenge[id] || { days: [] }; r.days = [...new Set([...(r.days || []), ...(c.days || [])])]; m.challenge[id] = r; });
   return m;
+}
+/* ---------- restoring from a file ---------- */
+// A backup file can be edited by whoever holds it, so nothing in it is trusted. Only plans come back (rocks, calendar,
+// courses, notes), rebuilt field by field. Anything earned (coins, animals, outfits, sounds, bond, streaks, sessions,
+// cairn, challenge days) and the running timer are never read from a file.
+const isOneOf = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
+function cleanPlans(f) {
+  const list = (a, n) => (Array.isArray(a) ? a : []).filter(x => x && typeof x === 'object').slice(0, n);
+  const id = v => typeof v === 'string' && /^[\w.:@-]{1,80}$/.test(v) ? v : '';
+  const day = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
+  const past = v => Math.min(Date.now(), Math.max(0, +v || 0));
+  const text = (v, n) => typeof v === 'string' ? clampStr(v, n) : '';
+  const prio = v => isOneOf(PRIO, v) ? v : '';
+  return {
+    semesters: list(f.semesters, 40).filter(s => id(s.id)).map(s => ({
+      id: s.id, name: text(s.name, 40) || 'Semester',
+      courses: list(s.courses, 60).filter(c => id(c.id)).map(c => ({ id: c.id, name: text(c.name, 40) || 'Course', color: okColor(c.color) || COURSE_COLORS[0] }))
+    })),
+    rocks: list(f.rocks, 500).filter(r => id(r.id) && !r.example).map(r => ({
+      id: r.id, title: text(r.title, 120) || 'Untitled rock', courseId: id(r.courseId), due: day(r.due), notes: text(r.notes, 300), color: okColor(r.color), prio: prio(r.prio),
+      createdAt: past(r.createdAt), restored: true, ...(r.icsId ? { icsId: text(r.icsId, 300) } : {}), ...(r.crossedAt ? { crossedAt: past(r.crossedAt) || Date.now() } : {}),
+      pebbles: list(r.pebbles, 200).filter(p => id(p.id)).map(p => ({ id: p.id, text: text(p.text, 120), mins: Math.min(120, Math.max(1, Math.round(+p.mins) || 15)), done: !!p.done, restored: true, ...(p.done ? { doneAt: past(p.doneAt) } : {}) }))
+    })),
+    events: list(f.events, 2000).filter(e => id(e.id) && day(e.date)).map(e => ({
+      id: e.id, title: text(e.title, 100) || 'Untitled', date: e.date, time: typeof e.time === 'string' && /^\d{2}:\d{2}$/.test(e.time) ? e.time : '', courseId: id(e.courseId),
+      type: isOneOf(EV_TYPES, e.type) ? e.type : 'other', remind: REMIND_OPTS.some(o => o[0] === e.remind) ? e.remind : -1, color: okColor(e.color), prio: prio(e.prio), createdAt: past(e.createdAt)
+    })),
+    notepad: text(f.notepad, 2000),
+    padImgs: list(f.padImgs, 3).filter(p => id(p.id) && typeof p.data === 'string' && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(p.data))
+      .filter((p, i, a) => a.slice(0, i + 1).reduce((sum, x) => sum + x.data.length, 0) <= PAD_TOTAL)
+      .map(p => ({ id: p.id, data: p.data, size: isOneOf(PAD_SIZES, p.size) ? p.size : 'l', fit: p.fit === 'fill' ? 'fill' : 'whole', round: p.round !== false, frame: p.frame !== false, cap: text(p.cap, 80) }))
+  };
+}
+// Adds the plans in a file to m. What is already there always wins. Returns how many things were added.
+function mergePlans(m, file) {
+  const p = cleanPlans(file), n = { rocks: 0, events: 0, courses: 0, notes: 0 };
+  const add = (to, from) => { const ids = new Set(to.map(x => x && x.id)); const fresh = from.filter(x => !ids.has(x.id) && ids.add(x.id)); to.push(...fresh); return fresh.length; };
+  const empty = !(m.semesters || []).some(s => s.courses.length);
+  m.semesters = m.semesters || []; m.rocks = m.rocks || []; m.events = m.events || [];
+  p.semesters.forEach(s => {
+    const mine = m.semesters.find(x => x.id === s.id);
+    if (mine) n.courses += add(mine.courses, s.courses);
+    else if (s.courses.length) { m.semesters.push(s); n.courses += s.courses.length; }
+  });
+  if (empty && m.semesters.some(s => s.id === file.currentSem)) m.currentSem = file.currentSem;
+  n.rocks = add(m.rocks, p.rocks); n.events = add(m.events, p.events);
+  if (!m.notepad && p.notepad) { m.notepad = p.notepad; n.notes = 1; }
+  if (!(m.padImgs || []).length && p.padImgs.length) { m.padImgs = p.padImgs; n.notes = 1; }
+  return n;
+}
+// Could this history have earned these coins and animals? Generous on purpose (200 coins of slack), so honest progress
+// always passes and only edited progress fails.
+function rewardsAddUp(s) {
+  const len = a => Array.isArray(a) ? a.length : 0;
+  const price = k => isOneOf(ANIMALS, k) && ANIMALS[k].unlock.type === 'coins' ? ANIMALS[k].unlock.n : 0;
+  const sound = k => isOneOf(SOUNDS, k) ? SOUNDS[k].cost : 0;
+  const has = (+s.coins || 0) + (s.unlocked || []).reduce((a, k) => a + price(k), 0) + ((s.sounds && s.sounds.owned) || []).reduce((a, k) => a + sound(k), 0);
+  const focus = (s.sessions || []).reduce((a, x) => a + Math.min(180, Math.max(0, +x.mins || 0)) / 5 + 3, 0);
+  const days = Object.values(s.challenge || {}).reduce((a, c) => a + Math.min(31, len(c && c.days)), 0);
+  const earned = 20 + focus + 3 * len(s.pebLog) + 10 * (len(s.crossLog) + 1) + CHALLENGE.dayCoins * days;
+  return Math.max(has, +s.coinsEarned || 0) <= earned + 200;
 }
 function mergeState(s) {
   const d = defaultState();
@@ -3812,7 +3876,7 @@ function rockCard(r) {
   const cOpts = `<option value="">General</option>` + curCourses().map(c => `<option value="${esc(c.id)}" ${c.id === r.courseId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   const pebLi = p => editPeb === p.id
     ? `<li class="peb editing"><form class="peb-edit" data-pebedit="${esc(p.id)}"><input class="inp" name="t" maxlength="120" value="${esc(p.text)}" aria-label="Pebble"><input class="inp" name="m" type="number" min="1" max="120" value="${p.mins || 15}" aria-label="Minutes" style="max-width:76px"><button type="button" class="icon-btn sm" data-pebmove="-1" aria-label="Move up"><svg style="transform:rotate(-90deg)"><use href="#i-chev"/></svg></button><button type="button" class="icon-btn sm" data-pebmove="1" aria-label="Move down"><svg style="transform:rotate(90deg)"><use href="#i-chev"/></svg></button><button class="btn small primary" type="submit">Save</button><button type="button" class="btn small" data-pebcancel>Cancel</button></form></li>`
-    : `<li class="peb ${p.done ? 'done' : ''} ${lastLaid && lastLaid.peb === p.id ? 'just' : ''}"><button class="chk" data-peb="${esc(p.id)}" aria-label="${p.done ? 'Mark not done' : 'Mark done'}: ${esc(p.text)}">${icon('i-check')}</button><span class="tx" data-pebtx="${esc(p.id)}" title="Click to edit">${esc(p.text)}</span>${lastLaid && lastLaid.peb === p.id ? `<span class="coin-pop">+3</span>` : ''}<span class="mins">${p.mins || 15} min</span><button class="icon-btn sm" data-editpeb="${esc(p.id)}" aria-label="Edit pebble">${icon('i-edit')}</button><button class="icon-btn sm" data-delpeb="${esc(p.id)}" aria-label="Remove pebble">${icon('i-x')}</button></li>`;
+    : `<li class="peb ${p.done ? 'done' : ''} ${lastLaid && lastLaid.peb === p.id ? 'just' : ''}"><button class="chk" data-peb="${esc(p.id)}" aria-label="${p.done ? 'Mark not done' : 'Mark done'}: ${esc(p.text)}">${icon('i-check')}</button><span class="tx" data-pebtx="${esc(p.id)}" title="Click to edit">${esc(p.text)}</span>${lastLaid && lastLaid.peb === p.id && !p.restored ? `<span class="coin-pop">+3</span>` : ''}<span class="mins">${p.mins || 15} min</span><button class="icon-btn sm" data-editpeb="${esc(p.id)}" aria-label="Edit pebble">${icon('i-edit')}</button><button class="icon-btn sm" data-delpeb="${esc(p.id)}" aria-label="Remove pebble">${icon('i-x')}</button></li>`;
   return `<article class="rock ${done ? 'crossed' : ''}" data-rock="${esc(r.id)}">
       <div class="rock-head" data-toggle role="button" tabindex="0" aria-expanded="${open}">${rockArt(col)}
         <div class="meta"><h3>${esc(r.title)}</h3><div class="sub"><span class="pill"><i style="background:${col}"></i>${esc(courseName(r.courseId))}</span>${r.due && !done ? `<span class="due">${dueText(r.due)}</span>` : ''}${r.example ? '<span class="pill example">Example</span>' : ''}${done ? `<span class="pill crossed-pill">${icon('i-check')}Crossed ${new Date(r.crossedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>` : ''}</div></div>
@@ -3901,10 +3965,12 @@ function fanfare() {
     });
   } catch (e) {}
 }
+// rocks and pebbles that came back from a file never pay coins, or an edited file could be cashed in
+const rockCoins = r => (r.restored ? 0 : 10) + 3 * r.pebbles.filter(p => !p.restored).length;
 function crossRock(r) {
   r.crossedAt = Date.now();
   if (!r.example) { S.crossLog = (S.crossLog || []).filter(x => x.id !== r.id); S.crossLog.push(crossEntry(r)); }
-  addCoins(10);
+  if (!r.restored) addCoins(10);
   S.lastCrossed = { title: r.title, at: Date.now() };
   makeHappy(5000); say('We crossed the whole pond!');
   setTimeout(() => celebrateRock(r), 700);
@@ -3912,7 +3978,7 @@ function crossRock(r) {
 function uncrossRock(r) {
   if (!r.crossedAt) return;
   delete r.crossedAt;
-  S.coins = Math.max(0, S.coins - 10);
+  if (!r.restored) S.coins = Math.max(0, S.coins - 10);
   S.crossLog = (S.crossLog || []).filter(x => x.id !== r.id);
 }
 function layPebble(r, p) {
@@ -3925,7 +3991,7 @@ function togglePebble(rockId, pebId) {
   const n = r.pebbles.length, before = r.pebbles.filter(x => x.done).length;
   if (!p.done) {
     layPebble(r, p);
-    addCoins(3, currentView === 'pebbles' ? '' : 'for laying a stepping stone');
+    if (!p.restored) addCoins(3, currentView === 'pebbles' ? '' : 'for laying a stepping stone');
     const crossed = r.pebbles.every(x => x.done);
     lastLaid = { rock: r.id, peb: p.id, pct: before / n * 100, crossed };
     clearTimeout(togglePebble.t); togglePebble.t = setTimeout(() => { lastLaid = null; }, 1500);
@@ -3935,7 +4001,7 @@ function togglePebble(rockId, pebId) {
   } else {
     p.done = false;
     S.pebLog = S.pebLog.filter(x => x.id !== p.id);
-    S.coins = Math.max(0, S.coins - 3);
+    if (!p.restored) S.coins = Math.max(0, S.coins - 3);
     uncrossRock(r);
   }
   save(); renderAllLight(); afterProgress();
@@ -3943,7 +4009,7 @@ function togglePebble(rockId, pebId) {
 function finishRock(r) {
   const left = r.pebbles.filter(p => !p.done);
   left.forEach(p => layPebble(r, p));
-  if (left.length) addCoins(3 * left.length);
+  addCoins(3 * left.filter(p => !p.restored).length);
   lastLaid = { rock: r.id, peb: left.length ? left[left.length - 1].id : null, pct: (r.pebbles.length - left.length) / Math.max(1, r.pebbles.length) * 100, crossed: true };
   clearTimeout(togglePebble.t); togglePebble.t = setTimeout(() => { lastLaid = null; }, 1500);
   finishAsk = null; plop();
@@ -3951,7 +4017,7 @@ function finishRock(r) {
   save(); renderAllLight(); afterProgress();
 }
 function celebrateRock(r) {
-  const n = r.pebbles.length, mins = r.pebbles.reduce((a, p) => a + (p.mins || 15), 0), coins = 10 + 3 * n;
+  const n = r.pebbles.length, mins = r.pebbles.reduce((a, p) => a + (p.mins || 15), 0), coins = rockCoins(r);
   let when = null;
   if (r.due) {
     const days = Math.round((new Date(r.due + 'T00:00') - new Date(dayKey() + 'T00:00')) / 864e5);
@@ -3964,14 +4030,14 @@ function celebrateRock(r) {
   $('#crossBox').innerHTML = `<div class="petals" aria-hidden="true">${petals}</div>
     <div class="cross-scene">${crossingSVG(r, true)}</div>
     <div class="cross-txt"><span class="hand">You crossed the pond</span><h2>${esc(r.title)}</h2><p class="muted">${esc(courseName(r.courseId))}</p></div>
-    <div class="cross-stats">${n ? tile(n, n === 1 ? 'pebble laid' : 'pebbles laid') + tile(fmtMin(mins), 'of work planned and done') : tile('1', 'rock finished')}${when ? tile(when[0], when[1]) : ''}${tile(`+<em data-count="${coins}">0</em>`, 'coins earned')}</div>
+    <div class="cross-stats">${n ? tile(n, n === 1 ? 'pebble laid' : 'pebbles laid') + tile(fmtMin(mins), 'of work planned and done') : tile('1', 'rock finished')}${when ? tile(when[0], when[1]) : ''}${coins ? tile(`+<em data-count="${coins}">0</em>`, 'coins earned') : ''}</div>
     ${r.example ? '' : `<div class="cross-cairn">${cairnSVG(6, r.id)}<p><b>${wk === 1 ? 'Your first rock this week.' : `${wk} rocks crossed this week.`}</b><br><span class="muted">Your cairn is ${total} ${total === 1 ? 'stone' : 'stones'} tall now.</span></p></div>`}
     <div class="row" style="justify-content:flex-end"><button class="btn" data-crossshare>Share the win</button><button class="btn primary" data-crossclose>Keep going</button></div>`;
   $('#crossBox').dataset.title = r.title;
   $('#crossModal').classList.add('on');
   fanfare();
   const c = $('#crossBox [data-count]'), t0 = performance.now();
-  const step = t => { const k = Math.min(1, (t - t0) / 900); c.textContent = Math.round(coins * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
+  const step = t => { if (!c) return; const k = Math.min(1, (t - t0) / 900); c.textContent = Math.round(coins * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
   requestAnimationFrame(step);
 }
 function bindPebbles() {
@@ -5507,7 +5573,7 @@ function renderDrawer() {
   try { renderFsSettings(); } catch (e) {}
   [['#defFocus', 'defFocus'], ['#defRest', 'defRest'], ['#defPeb', 'defPeb']].forEach(([id, k]) => { if (document.activeElement !== $(id)) $(id).value = S.settings[k]; });
   [['#swSound', 'sound'], ['#swNoteSound', 'noteSound'], ['#swAuto', 'autoRest']].forEach(([id, k]) => $(id).setAttribute('aria-checked', !!S.settings[k]));
-  $('#dataWhere').textContent = NET.db && NET.canWrite ? `Your progress is saved to your account and on this device. The pond, ripples, circles and posts are shared with everyone${NET.web ? ' who signs in' : ' invited'}.` : 'Your progress is saved in this browser on this device. Export it to keep a copy.';
+  $('#dataWhere').textContent = NET.db && NET.canWrite ? `Your progress is saved to your account and on this device. The pond, ripples, circles and posts are shared with everyone${NET.web ? ' who signs in' : ' invited'}.` : NET.web ? 'Your progress is saved in this browser on this device. Sign in to keep your coins, animals and study time safe.' : 'Your progress is saved in this browser on this device. Export it to keep a copy.';
   $('#acctRow').innerHTML = !NET.web ? '' : NET.db ? `<span class="muted" style="font-size:.84rem">Signed in${NET.userName ? ' as ' + esc(NET.userName) : ''}</span><button class="btn small quiet" id="signOutBtn">Sign out</button>` : '<button class="btn small primary" id="signInBtn2">Sign in with Google</button>';
   $('#signOutBtn') && ($('#signOutBtn').onclick = () => signOut());
   $('#signInBtn2') && ($('#signInBtn2').onclick = () => signIn());
@@ -5548,18 +5614,19 @@ function bindDrawer() {
     if (NET.web) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' })); a.download = `grind-${dayKey()}.json`; document.body.appendChild(a); a.click(); a.remove(); return; }
     try { await navigator.clipboard.writeText(data); toast('Your data was copied as text. Paste it into a file to keep it.'); } catch (e) { toast('Export is not available in this view.'); }
   };
-  // restoring adds a saved copy back on top of what is here; nothing already saved is removed
-  $('#importBtn').onclick = () => $('#importFile').click();
+  // restoring needs an account and only adds plans (see mergePlans); nothing already saved is removed
+  const canRestore = () => { if (!NET.web || (NET.db && NET.canWrite)) return true; toast('Sign in with Google first. Then you can restore from a file.'); return false; };
+  $('#importBtn').onclick = () => { if (canRestore()) $('#importFile').click(); };
   $('#importFile').onchange = async e => {
-    const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;
+    const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f || !canRestore()) return;
     try {
+      if (f.size > 8e6) throw new Error('too big');
       const b = JSON.parse(await f.text());
       if (!b || b.v !== 1 || !Array.isArray(b.sessions)) throw new Error('not a Grind file');
-      const keep = { ownerUid: S.ownerUid };
-      S = mergeState(unionState(mergeState(b), S));
-      if (keep.ownerUid) S.ownerUid = keep.ownerUid;
-      save(); remoteSave(); applyTheme(); renderAll(); renderDrawer();
-      toast(`Restored. ${S.sessions.length} sessions, ${S.unlocked.length} animals and ${S.coins} coins are back.`);
+      const n = mergePlans(S, b), many = (x, w) => x ? [`${x} ${w}${x === 1 ? '' : 's'}`] : [];
+      const got = [...many(n.rocks, 'rock'), ...many(n.events, 'calendar item'), ...many(n.courses, 'course'), ...(n.notes ? ['your notes'] : [])];
+      save(); remoteSave(); renderAll(); renderDrawer();
+      toast(got.length ? `Restored: ${got.join(', ')}. Coins, animals and study time come from your account, not from a file.` : 'Nothing new to restore. Your rocks, calendar, courses and notes are already here.');
     } catch (err) { toast('That file is not a Grind backup. Choose a file made with Export.'); }
   };
   $('#resetBtn').onclick = () => { $('#resetWrap').innerHTML = `<span class="confirm">Erase everything on this device and start fresh? <button class="btn small rose" id="resetYes">Erase</button><button class="btn small" id="resetNo">Keep my pond</button></span>`; $('#resetNo').onclick = restoreReset; $('#resetYes').onclick = () => { S = defaultState(); save(); restoreReset(); applyTheme(); renderAll(); openDrawer(false); showWelcome(); }; };
