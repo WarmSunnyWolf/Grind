@@ -78,7 +78,7 @@ function rockCard(r) {
   const cOpts = `<option value="">General</option>` + curCourses().map(c => `<option value="${esc(c.id)}" ${c.id === r.courseId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   const pebLi = p => editPeb === p.id
     ? `<li class="peb editing"><form class="peb-edit" data-pebedit="${esc(p.id)}"><input class="inp" name="t" maxlength="120" value="${esc(p.text)}" aria-label="Pebble"><input class="inp" name="m" type="number" min="1" max="120" value="${p.mins || 15}" aria-label="Minutes" style="max-width:76px"><button type="button" class="icon-btn sm" data-pebmove="-1" aria-label="Move up"><svg style="transform:rotate(-90deg)"><use href="#i-chev"/></svg></button><button type="button" class="icon-btn sm" data-pebmove="1" aria-label="Move down"><svg style="transform:rotate(90deg)"><use href="#i-chev"/></svg></button><button class="btn small primary" type="submit">Save</button><button type="button" class="btn small" data-pebcancel>Cancel</button></form></li>`
-    : `<li class="peb ${p.done ? 'done' : ''} ${lastLaid && lastLaid.peb === p.id ? 'just' : ''}"><button class="chk" data-peb="${esc(p.id)}" aria-label="${p.done ? 'Mark not done' : 'Mark done'}: ${esc(p.text)}">${icon('i-check')}</button><span class="tx" data-pebtx="${esc(p.id)}" title="Click to edit">${esc(p.text)}</span>${lastLaid && lastLaid.peb === p.id ? `<span class="coin-pop">+3</span>` : ''}<span class="mins">${p.mins || 15} min</span><button class="icon-btn sm" data-editpeb="${esc(p.id)}" aria-label="Edit pebble">${icon('i-edit')}</button><button class="icon-btn sm" data-delpeb="${esc(p.id)}" aria-label="Remove pebble">${icon('i-x')}</button></li>`;
+    : `<li class="peb ${p.done ? 'done' : ''} ${lastLaid && lastLaid.peb === p.id ? 'just' : ''}"><button class="chk" data-peb="${esc(p.id)}" aria-label="${p.done ? 'Mark not done' : 'Mark done'}: ${esc(p.text)}">${icon('i-check')}</button><span class="tx" data-pebtx="${esc(p.id)}" title="Click to edit">${esc(p.text)}</span>${lastLaid && lastLaid.peb === p.id && !p.restored ? `<span class="coin-pop">+3</span>` : ''}<span class="mins">${p.mins || 15} min</span><button class="icon-btn sm" data-editpeb="${esc(p.id)}" aria-label="Edit pebble">${icon('i-edit')}</button><button class="icon-btn sm" data-delpeb="${esc(p.id)}" aria-label="Remove pebble">${icon('i-x')}</button></li>`;
   return `<article class="rock ${done ? 'crossed' : ''}" data-rock="${esc(r.id)}">
       <div class="rock-head" data-toggle role="button" tabindex="0" aria-expanded="${open}">${rockArt(col)}
         <div class="meta"><h3>${esc(r.title)}</h3><div class="sub"><span class="pill"><i style="background:${col}"></i>${esc(courseName(r.courseId))}</span>${r.due && !done ? `<span class="due">${dueText(r.due)}</span>` : ''}${r.example ? '<span class="pill example">Example</span>' : ''}${done ? `<span class="pill crossed-pill">${icon('i-check')}Crossed ${new Date(r.crossedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>` : ''}</div></div>
@@ -167,10 +167,12 @@ function fanfare() {
     });
   } catch (e) {}
 }
+// rocks and pebbles that came back from a file never pay coins, or an edited file could be cashed in
+const rockCoins = r => (r.restored ? 0 : 10) + 3 * r.pebbles.filter(p => !p.restored).length;
 function crossRock(r) {
   r.crossedAt = Date.now();
   if (!r.example) { S.crossLog = (S.crossLog || []).filter(x => x.id !== r.id); S.crossLog.push(crossEntry(r)); }
-  addCoins(10);
+  if (!r.restored) addCoins(10);
   S.lastCrossed = { title: r.title, at: Date.now() };
   makeHappy(5000); say('We crossed the whole pond!');
   setTimeout(() => celebrateRock(r), 700);
@@ -178,7 +180,7 @@ function crossRock(r) {
 function uncrossRock(r) {
   if (!r.crossedAt) return;
   delete r.crossedAt;
-  S.coins = Math.max(0, S.coins - 10);
+  if (!r.restored) S.coins = Math.max(0, S.coins - 10);
   S.crossLog = (S.crossLog || []).filter(x => x.id !== r.id);
 }
 function layPebble(r, p) {
@@ -191,7 +193,7 @@ function togglePebble(rockId, pebId) {
   const n = r.pebbles.length, before = r.pebbles.filter(x => x.done).length;
   if (!p.done) {
     layPebble(r, p);
-    addCoins(3, currentView === 'pebbles' ? '' : 'for laying a stepping stone');
+    if (!p.restored) addCoins(3, currentView === 'pebbles' ? '' : 'for laying a stepping stone');
     const crossed = r.pebbles.every(x => x.done);
     lastLaid = { rock: r.id, peb: p.id, pct: before / n * 100, crossed };
     clearTimeout(togglePebble.t); togglePebble.t = setTimeout(() => { lastLaid = null; }, 1500);
@@ -201,7 +203,7 @@ function togglePebble(rockId, pebId) {
   } else {
     p.done = false;
     S.pebLog = S.pebLog.filter(x => x.id !== p.id);
-    S.coins = Math.max(0, S.coins - 3);
+    if (!p.restored) S.coins = Math.max(0, S.coins - 3);
     uncrossRock(r);
   }
   save(); renderAllLight(); afterProgress();
@@ -209,7 +211,7 @@ function togglePebble(rockId, pebId) {
 function finishRock(r) {
   const left = r.pebbles.filter(p => !p.done);
   left.forEach(p => layPebble(r, p));
-  if (left.length) addCoins(3 * left.length);
+  addCoins(3 * left.filter(p => !p.restored).length);
   lastLaid = { rock: r.id, peb: left.length ? left[left.length - 1].id : null, pct: (r.pebbles.length - left.length) / Math.max(1, r.pebbles.length) * 100, crossed: true };
   clearTimeout(togglePebble.t); togglePebble.t = setTimeout(() => { lastLaid = null; }, 1500);
   finishAsk = null; plop();
@@ -217,7 +219,7 @@ function finishRock(r) {
   save(); renderAllLight(); afterProgress();
 }
 function celebrateRock(r) {
-  const n = r.pebbles.length, mins = r.pebbles.reduce((a, p) => a + (p.mins || 15), 0), coins = 10 + 3 * n;
+  const n = r.pebbles.length, mins = r.pebbles.reduce((a, p) => a + (p.mins || 15), 0), coins = rockCoins(r);
   let when = null;
   if (r.due) {
     const days = Math.round((new Date(r.due + 'T00:00') - new Date(dayKey() + 'T00:00')) / 864e5);
@@ -230,14 +232,14 @@ function celebrateRock(r) {
   $('#crossBox').innerHTML = `<div class="petals" aria-hidden="true">${petals}</div>
     <div class="cross-scene">${crossingSVG(r, true)}</div>
     <div class="cross-txt"><span class="hand">You crossed the pond</span><h2>${esc(r.title)}</h2><p class="muted">${esc(courseName(r.courseId))}</p></div>
-    <div class="cross-stats">${n ? tile(n, n === 1 ? 'pebble laid' : 'pebbles laid') + tile(fmtMin(mins), 'of work planned and done') : tile('1', 'rock finished')}${when ? tile(when[0], when[1]) : ''}${tile(`+<em data-count="${coins}">0</em>`, 'coins earned')}</div>
+    <div class="cross-stats">${n ? tile(n, n === 1 ? 'pebble laid' : 'pebbles laid') + tile(fmtMin(mins), 'of work planned and done') : tile('1', 'rock finished')}${when ? tile(when[0], when[1]) : ''}${coins ? tile(`+<em data-count="${coins}">0</em>`, 'coins earned') : ''}</div>
     ${r.example ? '' : `<div class="cross-cairn">${cairnSVG(6, r.id)}<p><b>${wk === 1 ? 'Your first rock this week.' : `${wk} rocks crossed this week.`}</b><br><span class="muted">Your cairn is ${total} ${total === 1 ? 'stone' : 'stones'} tall now.</span></p></div>`}
     <div class="row" style="justify-content:flex-end"><button class="btn" data-crossshare>Share the win</button><button class="btn primary" data-crossclose>Keep going</button></div>`;
   $('#crossBox').dataset.title = r.title;
   $('#crossModal').classList.add('on');
   fanfare();
   const c = $('#crossBox [data-count]'), t0 = performance.now();
-  const step = t => { const k = Math.min(1, (t - t0) / 900); c.textContent = Math.round(coins * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
+  const step = t => { if (!c) return; const k = Math.min(1, (t - t0) / 900); c.textContent = Math.round(coins * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
   requestAnimationFrame(step);
 }
 function bindPebbles() {
